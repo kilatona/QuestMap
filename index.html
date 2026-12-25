@@ -38,6 +38,16 @@ header{height:74px;display:flex;align-items:center;gap:8px;padding:0 26px;backgr
 #lines{position:absolute;width:1px;height:1px;overflow:visible}
 .path{stroke:#9986ef;stroke-width:2.5;pointer-events:none}
 .hit{stroke:transparent;stroke-width:20;cursor:pointer;pointer-events:stroke}
+.path.waiting{stroke:#aca6c7;stroke-dasharray:6 5}
+.linkLock{cursor:pointer;color:#63519e}
+.linkLock circle{fill:#fff;stroke:#cec6ed;stroke-width:1.4}
+.linkLock:hover circle{fill:#f1eeff;stroke:var(--accent)}
+.linkLock path{stroke-width:2.2;pointer-events:none}
+.node.locked:not(.sel,.target){background:#fafafe;border-color:#e0e0ec}
+.node.locked .label{color:#62667c}
+.node .lockInfo{flex:none;padding:0;width:30px;height:30px;background:#eeebfa;color:#675599}
+.node .lockInfo svg{width:16px}
+#lockReason{padding:10px 12px;color:#56468b;background:#f3f0ff;display:flex;align-items:flex-start;gap:8px;line-height:1.45;border-radius:10px;overflow-wrap:anywhere}
 .hit:hover+.path,.path.sel{stroke:var(--accent);stroke-width:4}
 #ghost{stroke:var(--accent);stroke-width:2.5;stroke-dasharray:6 6;pointer-events:none}
 .node{position:absolute;width:216px;height:110px;border:1px solid #dee1eb;border-radius:16px;background:#fff;box-shadow:0 5px 13px #2528480a,0 2px 4px #25284807;cursor:grab;padding:15px 17px;display:flex;flex-direction:column;justify-content:center;gap:10px}
@@ -504,6 +514,41 @@ button.rankBadge:hover,button.rankBadge:focus-visible{filter:brightness(1.15);bo
 .node .taskRow .tile{position:relative}
 .dailyMark{display:grid;place-items:center;position:absolute;bottom:-4px;right:-5px;color:#6842d6;background:white;border:1px solid #ded6fc;border-radius:50%;width:18px;height:18px}
 .tile .dailyMark svg{width:13px;height:13px;stroke-width:2.3}
+
+.activity{margin:0 0 30px;padding:20px 22px 16px}
+.activity header{height:auto;position:static;padding:0;border:0;justify-content:space-between;flex-wrap:wrap;gap:6px 12px}
+.activity h3{margin:0;font-size:19px;letter-spacing:-.4px}
+#activitySummary{font-size:13px;font-weight:550;color:#655291}
+.activityBody{display:flex;gap:8px;margin:12px 0 8px;color:#687086;font-size:11px}
+.weekdays,#activityGrid{display:grid;grid-template-rows:19px repeat(7,13px);row-gap:4px;padding:4px 0;align-items:center}
+.weekdays span:nth-child(1){grid-row:2}
+.weekdays span:nth-child(2){grid-row:4}
+.weekdays span:nth-child(3){grid-row:6}
+#yearScroll{overflow-x:auto;flex:1;scrollbar-width:thin;padding:0 4px;overscroll-behavior-x:contain}
+#activityGrid{grid-template-columns:repeat(53,minmax(12px,1fr));column-gap:4px;min-width:844px}
+.month{white-space:nowrap;grid-row:1;align-self:start}
+.activity .day,.activityLegend i{display:block;background:#eef0f6;border-radius:3px;box-shadow:inset 0 0 0 1px #34247509}
+.activity .day{height:13px;padding:0;width:100%;touch-action:manipulation}
+.activity [data-level="1"]{background:#d6ccff}
+.activity [data-level="2"]{background:#ac97fc}
+.activity [data-level="3"]{background:#7854e9}
+.activity [data-level="4"]{background:#4727a8}
+.activity .day[aria-current]{outline:1.5px solid #7958ec;outline-offset:1px}
+.activity .day:is(:hover,:focus-visible,[aria-pressed=true]){outline:2px solid #31245c;outline-offset:1px}
+.activityFoot,.activityLegend{display:flex;align-items:center;gap:5px}
+.activityFoot{justify-content:space-between;flex-wrap:wrap;gap:10px;font-size:12px;color:#646e83}
+.activityLegend{font-size:11px}
+.activityLegend i{height:12px;width:12px}
+#dayInfo{font-variant-numeric:tabular-nums}
+@media(max-width:620px){
+ .activity{padding:15px 14px;margin-bottom:22px}
+ .activity h3{font-size:17px}
+ .activityBody{margin-top:8px}
+ .activityFoot{font-size:12px}
+ .weekdays,#activityGrid{grid-template-rows:19px repeat(7,16px)}
+ #activityGrid{min-width:1056px}
+ .activity .day{height:16px}
+}
 </style>
 </head>
 <body class="loading">
@@ -530,12 +575,12 @@ button.rankBadge:hover,button.rankBadge:focus-visible{filter:brightness(1.15);bo
 <main id="board" class="pointer" aria-label="Поле карты">
 <div id="world">
 <div id="frames"></div><div id="framePreview" hidden></div>
-<svg id="lines"><defs><marker id="arrow" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0L10 5 0 10Z" fill="#9986ef" stroke="none"/></marker></defs><g id="links"></g><path id="ghost"/></svg>
+<svg id="lines"><defs><marker id="arrow" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0L10 5 0 10Z" fill="#9986ef" stroke="none"/></marker></defs><g id="links"></g><g id="locks"></g><path id="ghost"/></svg>
 <div id="nodes"></div>
 </div>
 <div id="empty" hidden><h2>С чего начнём?</h2>Добавьте первый элемент карты<button class="primary" id="first"><i data-i="plus"></i>Добавить элемент</button></div>
 </main>
-<div class="floating" id="example" hidden>Пример карты<button id="fresh">Начать с нуля</button></div>
+<div class="floating" id="example" hidden><span id="exampleLabel">Пример карты</span><button id="fresh">Начать с нуля</button></div>
 <div id="count"></div>
 <div class="floating" id="actions" hidden><button id="edit"><i data-i="pencil"></i>Изменить</button><button id="next"><i data-i="plus"></i>Следующий</button><button id="remove" class="danger" title="Удалить (Delete)"><i data-i="trash"></i><span>Удалить</span></button></div>
 <div id="hint" hidden role="status"></div>
@@ -591,6 +636,17 @@ button.rankBadge:hover,button.rankBadge:focus-visible{filter:brightness(1.15);bo
     <div><i data-i="unchecked"></i><b id="openCount"></b><span>Открыто задач</span></div>
     <div><i data-i="clock"></i><b id="focusTotal"></b><span>Время работы</span></div>
     <div><i data-i="flag"></i><b id="projectCount"></b><span>Проектов завершено</span></div>
+   </section>
+   <section class="activity projectPanel" aria-labelledby="activityHeading">
+    <header><h3 id="activityHeading">Активность за год</h3><span id="activitySummary"></span></header>
+    <div class="activityBody">
+     <div class="weekdays" aria-hidden="true"><span>Пн</span><span>Ср</span><span>Пт</span></div>
+     <div id="yearScroll"><div id="activityGrid" role="group" aria-label="Завершённые задачи за 365 дней по Москве. Выберите день стрелками."></div></div>
+    </div>
+    <div class="activityFoot">
+     <span id="dayInfo" aria-live="polite"></span>
+     <div class="activityLegend">Меньше <i title="0 задач"></i><i data-level="1" title="1 задача"></i><i data-level="2" title="2 задачи"></i><i data-level="3" title="3–4 задачи"></i><i data-level="4" title="5 задач и больше"></i> Больше</div>
+    </div>
    </section>
    <div class="projectHeading">
     <h3>Мои навыки</h3>
@@ -659,9 +715,9 @@ button.rankBadge:hover,button.rankBadge:focus-visible{filter:brightness(1.15);bo
 </dialog>
 <dialog id="xpDetails" aria-labelledby="xpHeading">
  <h2 id="xpHeading">Уровень и опыт</h2>
- <p>За каждую закрытую задачу начисляется <b>10 XP</b>. Когда в проекте закрыты все задачи, он приносит ещё <b>50 XP</b>. Каждые <b>100 XP</b> повышают уровень на один.</p>
- <p>Каждая сохранённая карта — один проект. Карта без задач остаётся в текущих. Пример карты не участвует в статистике.</p>
- <p>Опыт зависит от текущего состояния карт. Если заново открыть или удалить задачу, результат пересчитается.</p>
+ <p>За задачу — <b>10 XP</b>, за ежедневную — <b>10 XP</b> за каждый день выполнения. Каждые <b>100 XP</b> повышают уровень на один.</p>
+ <p>Закройте все разовые задачи, чтобы завершить проект и один раз получить <b>50 XP</b>. Проекты только с ежедневными задачами остаются активными.</p>
+ <p>Новый день и удаление карточки сохраняют награды. «Открыть заново» отменяет текущее выполнение. Копии без начислений и пример исключены из статистики.</p>
  <p>Время работы включает таймеры фокуса и время, добавленное вручную.</p>
  <footer><button id="closeXp" class="primary">Понятно</button></footer>
 </dialog>
@@ -689,6 +745,7 @@ button.rankBadge:hover,button.rankBadge:focus-visible{filter:brightness(1.15);bo
 </form></dialog>
 <dialog id="modal"><form id="form">
 <h2 id="heading"></h2>
+<p id="lockReason" hidden></p>
 <div id="details"></div>
 <div id="fields"><label for="title">Название</label><input id="title" autocomplete="off" maxlength="80" placeholder="Например, Изучить основы"><div id="icons" class="palette"></div></div>
 <section id="taskSettings" hidden>
@@ -698,7 +755,7 @@ button.rankBadge:hover,button.rankBadge:focus-visible{filter:brightness(1.15);bo
 <p class="skillHint" id="skillNote"></p>
 <div class="taskOptions">
  <label><input id="daily" type="checkbox" aria-describedby="dailyNote">Повторять каждый день</label>
- <small id="dailyNote">После завершения задача снова откроется в 00:00 по Москве.</small>
+ <small id="dailyNote">В 00:00 по Москве задача откроется снова. На завершение проекта это не влияет.</small>
  <label id="quickOption"><input id="quickFocus" type="checkbox">Кнопка «Старт» на карточке</label>
 </div>
 <div id="focusBox">
@@ -736,6 +793,7 @@ table:'M3 4h18v16H3z M3 9h18M3 14.5h18M10 9v11',close:'M6 6l12 12M18 6 6 18',
 clock:'M12 2a10 10 0 1 0 .01 20A10 10 0 0 0 12 2M12 6v6l4 2',
 chevron:'M6 9l6 6 6-6',play:'M6 4l13 8-13 8z',pause:'M8 5v14M16 5v14',
 circle:'M12 2a10 10 0 1 0 .01 20A10 10 0 0 0 12 2',
+lock:'M6 10h12q2 0 2 2v8q0 2-2 2H6q-2 0-2-2v-8q0-2 2-2M7 10V7a5 5 0 0 1 10 0v3M12 15v2',
 checked:'M12 2a10 10 0 1 0 .01 20A10 10 0 0 0 12 2M7 12l3.5 3.5L17 9',
 pencil:'M4 16L16 4q2-2 4 0t0 4L8 20l-5 1z M14 6l4 4',
 saved:'M6 17a5 5 0 0 1-1-9 7 7 0 0 1 13 1 4.5 4.5 0 0 1 1 9 M8 15l3 3 6-7',
@@ -787,7 +845,7 @@ function reopenDaily(n,day){
  if(!n.daily||!n.done||!n.completed_on||n.completed_on>=day)return false;
  n.history??=[];
  // Preserve an untimed completion just as Task.for_day does on the server.
- const intervals=n.log?.length?n.log:n.skill_id?[{kind:'legacy',at:null,ms:0}]:[];
+ const intervals=n.log?.length?n.log:[{kind:'legacy',at:null,ms:0}];
  for(const item of intervals)n.history.push({...item,archived_on:n.completed_on,archived_skill:n.skill_id||null});
  n.done=false;n.completed_on=null;n.log=[];n.elapsed=0;
  return true;
@@ -835,7 +893,7 @@ function parse(text){
   pending.set(child,pending.get(child)-1);if(!pending.get(child))readyIds.push(child);
  }
  if(readyIds.length!==ids.size)throw Error();
- return {title:name(raw.title),nodes,edges,blocks};
+ return {title:name(raw.title),nodes,edges,blocks,draft:raw.draft===true};
 }
 let graph=JSON.parse(JSON.stringify(sample));
 
@@ -864,6 +922,7 @@ function applyTask(n,done,extra,action,now=Date.now()){
 }
 function backup(){
  const copy=JSON.parse(snapshot());
+ copy.origin=mapId;
  for(const n of copy.nodes)if(n.started)pause(n);
  return JSON.stringify(copy);
 }
@@ -968,6 +1027,13 @@ function vcurve(start,end,side){
 // Keep arrows against the frame when the controls are hidden.
 const visiblePorts=new Set();
 let touchInput=matchMedia('(hover: none)').matches;
+const lineLocks=new Map();
+function placeLock(i,path){
+ const lock=lineLocks.get(i);
+ if(!lock||!path)return;
+ const pt=path.getPointAtLength(path.getTotalLength()/2);
+ lock.setAttribute('transform','translate('+pt.x+' '+pt.y+')');
+}
 function updateLinkEnds(id){
  const paths=$('links').children;
  graph.edges.forEach((e,i)=>{
@@ -975,6 +1041,7 @@ function updateLinkEnds(id){
   const d=linePath(e);
   paths[2*i]?.setAttribute('d',d);
   paths[2*i+1]?.setAttribute('d',d);
+  placeLock(i,paths[2*i+1]);
  });
 }
 function syncPorts(el){
@@ -1031,11 +1098,36 @@ function addPorts(el,n){
   el.append(btn);
  }
 }
+function waitingFor(id){
+ return graph.edges.filter(([a,b])=>b===id&&a>0).map(([a])=>node(a)).filter(n=>n&&!n.done);
+}
+function lockText(tasks){
+ return 'Сначала завершите '+tasks.map(t=>'«'+t.title+'»').join(', ');
+}
+function pauseBlocked(now=Date.now()){
+ const active=graph.nodes.find(n=>n.started);
+ const blocked=active?waitingFor(active.id):[];
+ if(!blocked.length)return;
+ pause(active,now);
+ hint('Фокус приостановлен. '+lockText(blocked),4500);
+}
 function drawLinks(){
+ const tasks=new Map(graph.nodes.map(n=>[n.id,n]));
+ const locks=$('locks');locks.replaceChildren();lineLocks.clear();
  $('links').innerHTML=graph.edges.map((a,i)=>{
-  const d=linePath(a);
-  return '<path class="hit" data-index="'+i+'" d="'+d+'"/><path class="path" data-index="'+i+'" d="'+d+'" marker-end="url(#arrow)"/>';
+  const d=linePath(a),source=tasks.get(a[0]),target=tasks.get(a[1]);
+  const locked=source&&target&&!source.done&&!target.done;
+  if(locked){
+   const el=document.createElementNS('http://www.w3.org/2000/svg','g');
+   el.setAttribute('class','linkLock');el.dataset.index=i;
+   el.innerHTML='<title></title><circle r="12"/><path transform="translate(-7.5 -7.5) scale(.625)" d="'+symbols.lock+'"/>';
+   el.firstElementChild.textContent=lockText([source]);
+   locks.append(el);lineLocks.set(i,el);
+  }
+  return '<path class="hit" data-index="'+i+'" d="'+d+'"/><path class="path'+(locked?' waiting':'')+'" data-index="'+i+'" d="'+d+'" marker-end="url(#arrow)"/>';
  }).join('');
+ const paths=$('links').children;
+ for(const i of lineLocks.keys())placeLock(i,paths[2*i+1]);
  select(sel,edge);
 }
 function wouldLoop(a,b){
@@ -1110,10 +1202,19 @@ function render(){
  visiblePorts.clear();
  document.body.classList.remove('loading');
  $('rename').firstElementChild.textContent=graph.title;document.title=graph.title+' · QuestMap';
- $('example').hidden=!graph.demo;$('empty').hidden=!!elements().length;
+ $('example').hidden=!graph.demo&&!graph.draft;
+ $('exampleLabel').textContent=graph.draft?'Копия без начислений':'Пример карты';
+ $('fresh').textContent=graph.draft?'Новый проект':'Начать с нуля';
+ $('empty').hidden=!!elements().length;
  $('count').textContent='Элементы: '+elements().length+'　·　Связи: '+graph.edges.length;
  $('undo').disabled=!past.length;$('redo').disabled=!future.length;
  $('nodes').replaceChildren();
+ const missing=new Map(),tasks=new Map(graph.nodes.map(n=>[n.id,n]));
+ for(const [a,b] of graph.edges){
+  if(a<0||b<0||tasks.get(a).done||tasks.get(b).done)continue;
+  if(!missing.has(b))missing.set(b,[]);
+  missing.get(b).push(tasks.get(a));
+ }
  for(const n of graph.nodes){
   const el=document.createElement('div');el.className='node';el.dataset.id=n.id;
   position(el,n);tint(el,n.kind);
@@ -1132,7 +1233,11 @@ function render(){
    mark.setAttribute('role','img');mark.setAttribute('aria-label',mark.title);
    mark.innerHTML=icon('repeat');el.querySelector('.tile').append(mark);
   }
-  if(!n.done&&(n.quick_focus||n.skill_id||n.started||n.elapsed)){
+  const blockers=missing.get(n.id)||[];
+  if(blockers.length){
+   el.classList.add('locked');el.title=lockText(blockers);
+   pen.before(tool('lock',el.title,()=>editor(n.id),'lockInfo'));
+  }else if(!n.done&&(n.quick_focus||n.skill_id||n.started||n.elapsed)){
    const label=n.started?'Пауза':n.elapsed?'Продолжить':'Старт';
    const quick=tool(n.started?'pause':'play',label+': '+n.title,()=>{
     const before=snapshot();
@@ -1179,7 +1284,7 @@ function palette(container){
 }
 const choose=palette($('icons')),chooseSkill=palette($('skillIcons'));
 function ask(heading,ok,callback,{value=null,details='',type=null}={}){
- reset();editing=null;$('taskSettings').hidden=true;$('extra').value='';$('extra').disabled=true;
+ reset();editing=null;$('lockReason').hidden=true;$('taskSettings').hidden=true;$('extra').value='';$('extra').disabled=true;
  $('heading').textContent=heading;$('details').innerHTML=details;
  $('fields').hidden=value===null;$('icons').hidden=!type;
  $('title').value=value||'';$('title').required=value!==null;
@@ -1252,7 +1357,7 @@ function cancelSlide(){
 }
 function setCompletion(done){
  cancelSlide();
- if(!modal.open||!editing?.id||!!editing.done===done)return;
+ if(!modal.open||!editing?.id||!!editing.done===done||(done&&waitingFor(editing.id).length))return;
  if(!$('form').reportValidity()||!$('title').value.trim()){$('form').requestSubmit();return}
  focusAction=done?'complete':'reopen';
  $('form').requestSubmit();
@@ -1301,9 +1406,14 @@ let accountDay=today();
 function checkDaily(){
  if(!ready||gesture)return;
  const day=today();
- let changed=false;
+ let changed=false,cutoff=Date.now();
+ const active=graph.nodes.find(n=>n.started);
  for(const n of graph.nodes){
+  const closed=n.completed_on;
   if(!reopenDaily(n,day))continue;
+  if(active&&graph.edges?.some(([a,b])=>a===n.id&&b===active.id)){
+   cutoff=Math.min(cutoff,Date.parse(closed+'T00:00:00+03:00')+86400000);
+  }
   changed=true;
   if(modal.open&&editing===n){
    finishBar.hidden=false;$('reopenRow').hidden=true;updateFocusOption();
@@ -1312,6 +1422,8 @@ function checkDaily(){
   }
  }
  if(changed){
+  if(graph.edges?.length)pauseBlocked(cutoff);
+  if(modal.open&&editing)taskAccess();
   // The server projects the same new day without rewriting the map or its version.
   past.length=future.length=0;render();
  }
@@ -1335,9 +1447,9 @@ document.addEventListener('visibilitychange',tick);
 function showFocus(open){
  $('focusToggle').setAttribute('aria-expanded',String(open));$('focusPanel').hidden=!open;
  const current=editing?.started,done=!!editing?.done,other=graph.nodes.find(n=>n.started&&n!==editing);
- $('run').disabled=done;
+ $('run').disabled=done||!$('lockReason').hidden;
  $('run').innerHTML=icon(current?'pause':'play')+(current?'Пауза':editing?.elapsed?'Продолжить':'Старт');
- $('focusNote').textContent=done?'Для запуска таймера откройте задачу заново.':current?'Таймер идёт. На карточке видны часы и минуты.':other?'При старте задача «'+other.title+'» встанет на паузу.':'Таймер считает время до паузы или завершения задачи.';
+ $('focusNote').textContent=done?'Для запуска таймера откройте задачу заново.':current?'Таймер идёт. На карточке видны часы и минуты.':other?'При старте задача «'+other.title+'» встанет на паузу.':'При старте активный таймер в другом проекте встанет на паузу.';
  tick();
 }
 $('focusToggle').onclick=()=>showFocus($('focusPanel').hidden);
@@ -1353,6 +1465,25 @@ function extraTime(){
  const [h,m]=$('extra').value.split(':').map(Number);
  return (h*60+m)*60000;
 }
+let pendingParent=null;
+function taskAccess(){
+ const blockers=editing.id?waitingFor(editing.id):pendingParent&&!pendingParent.done?[pendingParent]:[];
+ const locked=blockers.length>0;
+ const reason=$('lockReason');
+ reason.hidden=!locked;
+ if(locked){
+  reason.innerHTML=icon('lock');
+  reason.append(document.createTextNode(lockText(blockers)));
+  $('extra').value='';
+  cancelSlide();
+ }
+ $('focusBox').hidden=locked;
+ $('extra').disabled=locked;
+ $('run').disabled=locked||!!editing.done;
+ thumb.disabled=locked;
+ finishBar.hidden=locked||!editing.id||!!editing.done;
+ $('reopenRow').hidden=!editing.done;
+}
 function editor(id=null,after=null,at=null,focus=false,direction="right",group=null){
  const old=node(id),parent=objectById(after);
  ask(old?'Изменить элемент':'Новый элемент',old?'Сохранить':'Добавить',title=>{
@@ -1362,7 +1493,10 @@ function editor(id=null,after=null,at=null,focus=false,direction="right",group=n
    const rightmost=graph.nodes.reduce((a,b)=>a&&a.x>=b.x?a:b,null);
    const p=parent||rightmost;
    const point=at||(p?{x:p.x+W+GAP+W/2,y:p.y+H/2}:world({x:board.clientWidth/2,y:board.clientHeight/2-24}));
-   n={id:1+Math.max(0,...graph.nodes.map(m=>m.id)),title,kind,history:[],x:Math.round(point.x-W/2),y:Math.round(point.y-H/2)};
+   // Do not recycle the numeric ID of a removed card with earned rewards.
+   let id;
+   do{id=1+crypto.getRandomValues(new Uint32Array(1))[0]%1e9}while(node(id));
+   n={id,title,kind,history:[],x:Math.round(point.x-W/2),y:Math.round(point.y-H/2)};
    if(group){
     if(!insertInGroup(n,group))return hint('Нет места в группе',2600);
    }else if(parent)positionChild(n,parent,direction);
@@ -1386,17 +1520,17 @@ function editor(id=null,after=null,at=null,focus=false,direction="right",group=n
   else reveal(n);
  },{value:old?.title||'',type:old?.kind||'bulb'});
  editing=old||{elapsed:0};focusAction=null;
+ pendingParent=parent?.id>0&&direction!=='left'?parent:null;
  $('taskSettings').hidden=false;$('extra').disabled=false;$('taskDesc').value=old?.description||'';
  $('daily').checked=!!old?.daily;
  $('quickFocus').checked=!!old?.quick_focus;
  fillSkills(old?.skill_id);
- finishBar.hidden=!old||!!old.done;
- $('reopenRow').hidden=!old?.done;
+ taskAccess();
  cancelSlide();
  showFocus(focus||!!old?.started||!!old?.elapsed||!!old?.quick_focus);
- if(focus)$('run').focus();
+ if(focus&&!$('run').disabled)$('run').focus();
 }
-function replace(next){expanded.clear();const before=snapshot();reset();graph=next;commit(before);fit()}
+function replace(next){expanded.clear();const before=snapshot();reset();graph={...next,draft:!!graph.draft};commit(before);fit()}
 const types={task:'Задача',note:'Заметка',list:'Список',table:'Таблица',group:'Группа задач'};
 const blockById=id=>graph.blocks?.find(b=>b.id===id);
 const elements=()=>graph.nodes.concat(graph.blocks||[]);
@@ -1422,14 +1556,15 @@ function members(rect){
   n.y+H/2>=rect.y&&n.y+H/2<=rect.y+rect.h);
 }
 function progress(el,b){
- const tasks=members(b),total=tasks.length,done=tasks.filter(n=>n.done).length;
+ const all=members(b),regular=all.filter(n=>!n.daily);
+ const tasks=regular.length?regular:all,total=tasks.length,done=tasks.filter(n=>n.done).length;
  const complete=total>0&&total===done;
  const count=el.querySelector('.frameCount'),label=done+' / '+total;
- if(count.dataset.label===label)return;
+ 
  count.dataset.label=label;
  el.classList.toggle('complete',complete);
  count.innerHTML=(complete?icon('checked'):'')+label;
- count.title=(complete?'Группа выполнена. ':'')+'Выполнено задач '+done+' из '+total;
+ count.title=(complete?'Группа выполнена. ':'')+(regular.length?'Разовых задач ': 'Сегодня ')+done+' из '+total;
  count.setAttribute('aria-label',count.title);
  el.querySelector('.emptyFrame').hidden=!!total;
 }
@@ -1763,7 +1898,18 @@ function editAny(id){
 }
 
 $('add').onclick=$('first').onclick=()=>chooseType();
-$('fresh').onclick=()=>replace(empty());
+function templateOf(source){
+ const copy=JSON.parse(JSON.stringify(source));
+ delete copy.draft;delete copy.origin;delete copy.demo;
+ for(const n of copy.nodes)Object.assign(n,{done:false,elapsed:0,started:null,log:[],history:[],completed_on:null});
+ return copy;
+}
+$('fresh').onclick=()=>{
+ if(!graph.draft)return replace(empty());
+ if(queue.length)return hint('Дождитесь сохранения карты',3000);
+ ask('Создать проект по шаблону?','Создать',()=>newMap(templateOf(graph)),
+  {details:'<p>Задачи откроются с нулевым временем. Связи и выбранные навыки сохранятся. Копия останется в «Моих картах».</p>'});
+};
 $('rename').onclick=()=>ask('Название карты','Сохранить',s=>{const before=snapshot();graph.title=s;commit(before)},{value:graph.title});
 $('edit').onclick=()=>editAny(sel);
 $('next').onclick=()=>addLinked(sel);
@@ -1772,10 +1918,10 @@ $('undo').onclick=()=>historyStep(past,future);
 $('redo').onclick=()=>historyStep(future,past);
 $('more').onclick=()=>{$('menu').hidden=!$('menu').hidden};
 document.addEventListener('click',e=>{if(!e.target.closest('#more'))$('menu').hidden=true});
-$('demo').onclick=()=>ask('Открыть пример?','Открыть',()=>{
- const before=snapshot();reset();graph=JSON.parse(JSON.stringify(sample));
- past.push({data:before,at:Date.now()});future.length=0;save();render();fit();
-},{details:'<p>Пример заменит текущую карту. Действие можно отменить до перезагрузки страницы.</p>'});
+$('demo').onclick=()=>{
+ if(queue.length)return hint('Дождитесь сохранения карты',3000);
+ newMap(JSON.parse(JSON.stringify(sample)));
+};
 $('clear').onclick=()=>ask('Очистить карту?','Очистить',()=>replace(empty()),{details:'<p>Все элементы и связи будут удалены. Действие можно отменить до перезагрузки страницы.</p>'});
 $('download').onclick=()=>{
  const link=document.createElement('a');link.href=URL.createObjectURL(new Blob([backup()],{type:'application/json'}));
@@ -1802,7 +1948,9 @@ $('file').onchange=async()=>{
     for(const h of n.history)h.archived_skill=importedSkill(h.archived_skill);
    }
   }
-  ask('Открыть карту?','Открыть',()=>newMap(next),{details:warning+'<p>Будет создана отдельная карта. В файле элементов: '+(next.nodes.length+next.blocks.length)+', связей: '+next.edges.length+'.</p>'});
+  next.draft=true;
+  for(const n of next.nodes)if(n.started)pause(n);
+  ask('Открыть копию?','Открыть',()=>newMap(next),{details:warning+'<p>Копия сохранит историю и не повлияет на опыт, навыки и время. Из неё можно создать проект с чистого листа. В файле элементов: '+(next.nodes.length+next.blocks.length)+', связей: '+next.edges.length+'.</p>'});
  }catch{hint('Не удалось прочитать карту. Проверьте формат JSON и связи.',4000)}
 };
 $('help').onclick=()=>ask('Как пользоваться','Понятно',null,{details:
@@ -1811,9 +1959,10 @@ $('help').onclick=()=>ask('Как пользоваться','Понятно',nul
  '<p><b>Заметки, списки и таблицы.</b> В меню добавления выберите тип и укажите место на поле. Свободные блоки можно перетаскивать за заголовок. Нажмите на квадрат для отметки пункта списка. В таблице первая строка служит заголовком.</p>'+
  '<p><b>Заметка.</b> Потяните за правый нижний угол листа, чтобы изменить размер. Если текста больше, лист вырастет по высоте. Двойной щелчок по уголку возвращает исходный размер.</p>'+
  '<p><b>Описание.</b> У задач, списков и таблиц в меню «⋯» есть поле «Описание». Стрелка в правом нижнем углу показывает или скрывает текст.</p>'+
- '<p><b>Группа задач.</b> Обведите карточки рамкой и задайте название. Учитываются задачи, центр которых внутри. Если все выполнены, рамка станет зелёной. Пустая группа остаётся открытой. Тяните за угол для изменения размера или за заголовок для переноса вместе с задачами. Удаление рамки сохраняет задачи.</p>'+
+ '<p><b>Группа задач.</b> Обведите карточки рамкой и задайте название. Учитываются задачи, центр которых внутри. Рамка станет зелёной после всех разовых задач. В группе только с повторениями учитывается сегодняшний день. Пустая группа остаётся открытой. Тяните за угол для изменения размера или за заголовок для переноса вместе с задачами. Удаление рамки сохраняет задачи.</p>'+
  '<p><b>Задачи.</b> Откройте задачу через «⋯». Зажмите зелёную стрелку, доведите до правого края и отпустите. Для отмены завершения нажмите «Открыть заново» внутри задачи.</p>'+
- '<p><b>Фокус.</b> Откройте карточку через «⋯», выберите «Фокус» и нажмите «Старт». Нажмите время на карточке для паузы. Запуск другой задачи приостанавливает предыдущую. Можно добавить время вручную и нажать «Сохранить».</p>'+
+ '<p><b>Фокус.</b> Откройте карточку через «⋯», выберите «Фокус» и нажмите «Старт». Для паузы нажмите «Пауза». Запуск другой задачи приостанавливает предыдущую даже в другом проекте. Можно добавить время вручную и нажать «Сохранить».</p>'+
+ '<p><b>Замок на стрелке.</b> Для начала работы завершите все входящие задачи. Связи с заметками и рамками не блокируют работу.</p>'+
  '<p><b>Связи.</b> Перетащите «+» к другому элементу. Верхний и нижний плюсы соединяют задачи, заметки, списки и таблицы по вертикали. Боковые плюсы соединяют задачи слева направо. Инструмент линии выбирает направление по расположению объектов.</p>'+
  '<p><b>Правки.</b> Перетащите карточку за её середину. Двойной щелчок открывает редактирование. Для удаления выделите линию или элемент и нажмите Delete.</p>'+
  '<p><b>Обзор.</b> Перетаскивайте фон для перемещения. Колесо меняет масштаб. F показывает всю карту, Esc отменяет выбор.</p>'+
@@ -1834,8 +1983,8 @@ board.onpointerdown=e=>{
   gesture={type:'draw',p,start:world(p),pid:e.pointerId};
   board.setPointerCapture(e.pointerId);return;
  }
- if(e.button>1||e.target.closest('.inside,.emptyFrame,.edit,.descToggle,.descCopy,.clockBadge,.quickFocus,.itemCheck,#empty button'))return;
- const el=e.target.closest('.node'),port=e.target.closest('.port'),hit=e.target.closest('.hit');
+ if(e.button>1||e.target.closest('.inside,.emptyFrame,.lockInfo,.edit,.descToggle,.descCopy,.clockBadge,.quickFocus,.itemCheck,#empty button'))return;
+ const el=e.target.closest('.node'),port=e.target.closest('.port'),hit=e.target.closest('.hit,.linkLock');
  const p=local(e),id=el?+el.dataset.id:null;
  const pan=mode==='hand'||space||e.button===1;
  if(!pan&&port&&mode==='pointer'){
@@ -1845,7 +1994,7 @@ board.onpointerdown=e=>{
   if(wire){portClick(id,side);return}
   beginWire(id,side);
   gesture={type:'wire',p};
- }else if(!pan&&hit){reset();select(null,+hit.dataset.index);return}
+ }else if(!pan&&hit){reset();select(null,+hit.dataset.index);if(hit.classList.contains('linkLock'))hint(hit.textContent,3600);return}
  else if(!pan&&el){
   const n=id<0?blockById(id):node(id);select(id);
   const corner=e.target.closest('[data-corner]')?.dataset.corner;
@@ -1897,7 +2046,11 @@ board.onpointermove=e=>{
  }
  for(const frame of $('frames').children)progress(frame,blockById(+frame.dataset.id));
  $('links').querySelectorAll('path').forEach(path=>{
-  const a=graph.edges[+path.dataset.index];if(isGroup(g.n)||a.includes(g.n.id)||isVertical(a))path.setAttribute('d',linePath(a));
+  const i=+path.dataset.index,a=graph.edges[i];
+  if(isGroup(g.n)||a.includes(g.n.id)||isVertical(a)){
+   path.setAttribute('d',linePath(a));
+   if(path.classList.contains('path'))placeLock(i,path);
+  }
  });
 };
 board.onpointerup=e=>{
@@ -1926,7 +2079,7 @@ board.ondblclick=e=>{
  if(!target||mode!=='pointer')return;
  const el=target.closest('.node');
  if(target.closest('.noteGrip'))return setNoteSize(blockById(+el.dataset.id),noteDefaults.w,noteDefaults.minHeight);
- if(target.closest('button,.hit,.descCopy'))return;
+ if(target.closest('button,.hit,.linkLock,.descCopy'))return;
  if(el?.classList.contains('frame')&&!target.closest('.frameHead'))editor(null,null,null,false,'inside',blockById(+el.dataset.id));
  else if(el)editAny(+el.dataset.id);else chooseType(world(local(e)));
 };
@@ -1980,7 +2133,29 @@ function cache(){
   else localStorage.removeItem(cacheKey);
  }catch{notification='Локальная копия недоступна';}
 }
+// A server-committed switch can pause a timer even with its editor open.
+const focusChannel=typeof BroadcastChannel==='function'?new BroadcastChannel('questmap-focus'):null;
+if(focusChannel)focusChannel.onmessage=({data})=>{
+ if(!ready||busy||queue.length||!data||gesture)return;
+ const active=graph.nodes.find(n=>n.started);
+ if(active&&data.pause?.id===mapId&&version+1===data.pause.version){
+  pause(active,data.pause.at);version=data.pause.version;
+  past.length=future.length=0;
+  render();
+  if(modal.open&&editing)showFocus(!$('focusPanel').hidden);
+  hint('Фокус переключён в другой вкладке',3500);
+ }else if(data.map===mapId)refresh();
+ if(account.open&&accountData&&!document.querySelector('dialog[open]:not(#account)')){
+  const serial=++accountRequest;
+  request('profile').then(profile=>{
+   if(!account.open||serial!==accountRequest)return;
+   const finished=$('finishedProjects').getAttribute('aria-pressed')==='true';
+   drawAccount(profile);drawProjects(finished);
+  }).catch(()=>{});
+ }
+};
 function save(){
+ pauseBlocked();
  queue.push({write:uuid(),graph:JSON.parse(snapshot())});
  if(queue.length>2)queue.splice(1,queue.length-2);
  cache();status();flush();
@@ -1993,18 +2168,23 @@ async function flush(){
    const item=queue[0];
    const result=await request('maps/'+mapId,'PUT',{...item,version});
    version=result.version;queue.shift();notification='';
+   if(result.draft&&!graph.draft){graph.draft=true;render()}
+   focusChannel?.postMessage({map:mapId,pause:result.pause});
+   if(result.paused_other)hint('Таймер в другом проекте приостановлен. Время сохранено.',4000);
    if(result.skill_limit_reached)hint('Дневной лимит исчерпан. Задача выполнена, но навык не получил +1.',4800);
    cache();status();
   }
  }catch(err){
   if(err.status===401)loginPrompt();
-  if(err.status===409){
+  if(err.status===409||err.status===423){
    // A concurrent edit must not overwrite the other device's revision.
    mapId=uuid();version=0;
+   graph.draft=true;past.length=future.length=0;
+   for(const n of graph.nodes)if(n.started)pause(n);
    graph.title=graph.title.slice(0,68)+' (копия)';
    queue=[{write:uuid(),graph:JSON.parse(snapshot())}];
    notification='Конфликт версий. Сохраняю копию';cache();render();
-   hint('Другая версия доступна в «Мои карты»',6000);
+   hint(err.status===423?'Не выполнена предыдущая задача. Правки сохранены в копии без начислений.':'Другая версия доступна в «Мои карты»',6000);
    setTimeout(flush,200);
   }else notification=err.status===422||err.status===413?'Ошибка данных. Скачайте JSON':'Нет связи с БД. Изменения ожидают отправки';
   status();
@@ -2101,7 +2281,7 @@ $('maps').onclick=async()=>{
   const list=await request('maps');
   box.textContent=list.length?'':'Пока нет сохранённых карт';
   for(const entry of list){
-   const btn=document.createElement('button');btn.textContent=entry.title;
+   const btn=document.createElement('button');btn.textContent=entry.title+(entry.draft?' · без начислений':'');
    if(entry.id===mapId)btn.className='current';
    btn.onclick=async()=>{
     try{const data=await request('maps/'+entry.id);adopt(entry.id,data);syncDialog.close()}
@@ -2203,9 +2383,13 @@ function drawProjects(finished){
   const date=new Date(project.updated_at).toLocaleDateString('ru-RU',{day:'numeric',month:'short',year:'numeric'});
   label.append(make('b','',project.title),make('small','',(project.id===mapId?'Открыт · ':'')+'Изменён '+date));
   const meter=make('span','projectMeter'),caption=make('span'),bar=make('progress');
-  const percent=project.total?Math.floor(project.done/project.total*100):0;
-  caption.append(make('span','',project.total?project.done+' из '+project.total+' задач':'Нет задач'),make('b','',percent+'%'));
-  bar.max=project.total||1;bar.value=project.done;bar.setAttribute('aria-label','Задачи проекта');
+  const daily=project.total-project.regular;
+  const practice=daily?'Сегодня · '+(project.done-project.regular_done)+' из '+daily:'';
+  const total=project.regular||daily,done=project.regular?project.regular_done:project.done;
+  if(project.regular&&daily)label.append(make('small','',practice));
+  const percent=total?Math.floor(done/total*100):0;
+  caption.append(make('span','',project.regular?done+' из '+total+' разовых задач':practice||'Нет задач'),make('b','',percent+'%'));
+  bar.max=total||1;bar.value=done;bar.setAttribute('aria-label','Задачи проекта');
   meter.append(caption,bar);
   const clock=make('span','projectClock'+(project.started?' active':''));
   clock.title=project.started?'Таймер запущен':'Время работы';
@@ -2219,7 +2403,7 @@ function drawProjects(finished){
  if(!list.children.length){
   const blank=make('div','noProjects');
   blank.append(make('b','',finished?'Пока нет выполненных проектов':'Нет текущих проектов'),
-   finished?'Закройте все задачи проекта, и он появится здесь.':'Создайте новый проект, чтобы начать работу.');
+   finished?'Закройте все разовые задачи проекта, и он появится здесь.':'Создайте новый проект, чтобы начать работу.');
   list.append(blank);
  }
 }
@@ -2392,6 +2576,54 @@ $('skillForm').onsubmit=async e=>{
   $('skillError').textContent=err.status===409?'Такой навык уже есть.':'Не удалось добавить навык. Попробуйте ещё раз.';
  }finally{$('saveSkill').disabled=$('cancelSkill').disabled=false}
 };
+function drawActivity(rows,end){
+ const calendar=$('activityGrid'),scroll=$('yearScroll');
+ const counts=new Map(rows.map(r=>[r.day,r.tasks]));
+ const total=rows.reduce((n,r)=>n+r.tasks,0);
+ $('activitySummary').textContent=skillTasks(total).join(' ')+' · дней с активностью: '+counts.size;
+ // UTC arithmetic on Moscow date strings avoids browser time-zone offsets.
+ const dayMs=86400000,last=Date.parse(end+'T00:00:00Z'),start=last-364*dayMs;
+ const offset=(new Date(start).getUTCDay()+6)%7;
+ const labels=['Янв','Фев','Мар','Апр','Май','Июн','Июл','Авг','Сен','Окт','Ноя','Дек'];
+ const format=new Intl.DateTimeFormat('ru-RU',{timeZone:'UTC',day:'numeric',month:'long',year:'numeric'});
+ let selected;
+ const cells=[],info=$('dayInfo');
+ function selectDay(cell){
+  if(selected){selected.tabIndex=-1;selected.setAttribute('aria-pressed','false')}
+  selected=cell;cell.tabIndex=0;cell.setAttribute('aria-pressed','true');
+  info.textContent=cell.title;
+ }
+ calendar.replaceChildren();
+ for(let i=0;i<365;i++){
+  const date=new Date(start+i*dayMs),key=date.toISOString().slice(0,10);
+  const col=Math.floor((offset+i)/7)+1,weekDay=(offset+i)%7;
+  if(date.getUTCDate()===1||(i===0&&date.getUTCDate()<=10)){
+   const label=make('span','month',labels[date.getUTCMonth()]);
+   label.style.gridColumn=Math.min(51,col);calendar.append(label);
+  }
+  const count=counts.get(key)||0,cell=make('button','day');
+  cell.type='button';cell.tabIndex=-1;
+  cell.style.gridColumn=col;cell.style.gridRow=weekDay+2;
+  cell.dataset.level=count>=5?4:Math.min(count,3);
+  cell.title=(key===end?'Сегодня, ':'')+format.format(date)+' · '+skillTasks(count).join(' ');
+  cell.setAttribute('aria-label',cell.title);
+  if(key===end)cell.setAttribute('aria-current','date');
+  cell.onpointerenter=()=>{info.textContent=cell.title};
+  cell.onclick=cell.onfocus=()=>selectDay(cell);
+  cell.onkeydown=e=>{
+   const step={ArrowLeft:-7,ArrowRight:7,ArrowUp:-1,ArrowDown:1,Home:-i,End:364-i}[e.key];
+   if(step===undefined)return;
+   e.preventDefault();cells[clamp(i+step,0,364)].focus({preventScroll:true});
+   const box=selected.getBoundingClientRect(),area=scroll.getBoundingClientRect();
+   if(box.left<area.left+4)scroll.scrollLeft+=box.left-area.left-4;
+   if(box.right>area.right-4)scroll.scrollLeft+=box.right-area.right+4;
+  };
+  calendar.append(cell);cells.push(cell);
+ }
+ selectDay(cells[364]);
+ calendar.onpointerleave=()=>{info.textContent=selected.title};
+ scroll.scrollLeft=scroll.scrollWidth;
+}
 function drawAccount(data){
  accountDay=today();
  drawSkills(data.skills,data.task_quota);
@@ -2410,6 +2642,7 @@ function drawAccount(data){
  drawProjects(!!projects.length&&projects.length===stats.finished);
  accountTime();
  $('accountContent').hidden=false;$('accountMessage').hidden=true;
+ drawActivity(data.activity,data.today);
 }
 async function showAccount(){
  if(queue.length||busy){hint('Дождитесь сохранения карты',2800);return}

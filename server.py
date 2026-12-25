@@ -158,7 +158,7 @@ class Task(BaseModel):
             return self
         # A zero-duration entry keeps an untimed daily completion in the same
         # archive as timed runs, including across export and re-import.
-        if self.skill_id and not self.log:
+        if not self.log:
             self.log.append(Interval(kind="legacy", at=None, ms=0))
         if not self.completed_on or self.completed_on > today:
             self.completed_on = today
@@ -223,6 +223,8 @@ class Graph(BaseModel):
 
     title: Name
     demo: bool = False
+    origin: UUID | None = None
+    draft: bool = False
     nodes: list[Task] = Field(max_length=2000)
     edges: list[tuple[int,int] | tuple[int,int,Literal["v"]]] = Field(max_length=10000)
 
@@ -276,14 +278,15 @@ class Profile(BaseModel):
 
 
 def progress_summary(projects):
-    """Derive XP from the saved state. Re-closing a task cannot stack rewards."""
+    """Live task counts and lifetime rewards have different lifecycles."""
     completed = sum(p["done"] for p in projects)
     tasks = sum(p["total"] for p in projects)
-    finished = 0
+    finished = xp = 0
     for p in projects:
-        p["finished"] = p["total"] > 0 and p["done"] == p["total"]
+        regular = p.get("regular", p["total"])
+        p["finished"] = regular > 0 and p.get("regular_done", p["done"]) == regular
+        xp += 10 * p.get("credits", p["done"]) + 50 * int(p.get("bonus_earned", p["finished"]))
         finished += int(p["finished"])
-    xp = completed * 10 + finished * 50
     return dict(tasks=tasks, completed=completed, finished=finished,
                 xp=xp, level=1 + xp // 100, remaining=100 - xp % 100)
 
@@ -337,10 +340,13 @@ def sync_skill_claims(c, uid, mid, graph, today):
     prior = {(r["task_id"], r["run_day"]):r for r in c.execute(
         """SELECT task_id,run_day,skill_id,recorded_on,slot
            FROM task_skill_claims WHERE map_id=%s""", (mid,))}
+    present = {t.id for t in graph.nodes}
     updates, removals = [], []
     skipped = False
     for key, row in prior.items():
         tid, day = key
+        if tid not in present or (day not in (date.min, today) and key not in runs):
+            continue  # Removing a card or rolling over never revokes past credits.
         target = key
         # Turning daily repetition on/off for an already closed task is an
         # edit of this run, not a second completion.
@@ -376,18 +382,77 @@ def sync_skill_claims(c, uid, mid, graph, today):
         return skipped or len(runs) > TASK_LIMIT - len(used)
 
 
+def stop_locked_focus(c, uid, today):
+    """Also enforce midnight when the last tab was closed during a timer."""
+    # Like Task.for_day, this deterministic rollover doesn't invalidate edits.
+    # An older client cannot resume this timer on save (see check_dependencies).
+    c.execute("""
+        WITH blocked AS (
+            SELECT f.map_id,f.task_id,min(CASE WHEN t.daily AND t.done THEN
+                (extract(epoch FROM ((t.completed_on+1)::timestamp AT TIME ZONE 'Europe/Moscow'))*1000)::bigint
+                ELSE (extract(epoch FROM now())*1000)::bigint END) AS cutoff
+            FROM focus_sessions f JOIN roadmaps r ON r.id=f.map_id
+            JOIN (SELECT map_id,source,target FROM connections
+                  UNION ALL SELECT map_id,source,target FROM vertical_connections) e
+                ON e.map_id=f.map_id AND e.target=f.task_id
+            JOIN tasks t ON t.map_id=e.map_id AND t.id=e.source
+            WHERE r.owner_id=%s AND f.duration_ms IS NULL
+              AND (NOT t.done OR (t.daily AND t.completed_on<%s))
+            GROUP BY f.map_id,f.task_id
+        )
+        UPDATE focus_sessions f SET duration_ms=greatest(0,b.cutoff-f.started_ms)
+        FROM blocked b WHERE f.map_id=b.map_id AND f.task_id=b.task_id
+        AND f.duration_ms IS NULL""", (uid,today))
+
+
+def check_dependencies(c, mid, graph, today):
+    """Only direct task arrows require completion. Preserve existing work."""
+    nodes = {n.id:n for n in graph.nodes}
+    blocked = {b for a,b,*_ in graph.edges if a>0 and b>0 and not nodes[a].done}
+    if not blocked:
+        return
+    previous = {r["id"]:r for r in c.execute("""
+        SELECT t.id,t.done AND (NOT t.daily OR t.completed_on >= %s) AS done,
+               CASE WHEN t.daily AND t.done AND t.completed_on<%s THEN 0
+                    ELSE coalesce(sum(f.duration_ms),0) END AS elapsed,max(f.started_ms)
+               FILTER (WHERE f.duration_ms IS NULL) AS started
+        FROM tasks t LEFT JOIN focus_sessions f ON f.map_id=t.map_id
+          AND f.task_id=t.id AND f.archived_on IS NULL
+        WHERE t.map_id=%s AND t.id=ANY(%s) GROUP BY t.map_id,t.id""",
+        (today,today,mid,list(blocked)))}
+    for tid in blocked:
+        task = nodes[tid]
+        old = previous.get(tid, {})
+        # Adding a predecessor or reopening it can end a running interval.
+        limit = old.get("elapsed",0)
+        if old.get("started") and task.log:
+            last = task.log[-1]
+            if last.kind == "focus" and last.at == old["started"]:
+                limit += last.ms
+        if task.started or (task.done and not old.get("done")) or task.elapsed > limit:
+            raise HTTPException(423, {"task":tid,"reason":"Incomplete predecessor"})
+
+
 @app.get("/api/profile")
 def profile(request: Request):
     with db() as c:
         uid = owner(c, request)
+        today = moscow_day()
+        stop_locked_focus(c, uid, today)
         user = c.execute("""SELECT display_name,bio,avatar_color,created_at
             FROM users WHERE id=%s""", (uid,)).fetchone()
         # Aggregate separately so multiple focus intervals cannot inflate task counts.
         projects = c.execute("""
-            SELECT r.id,r.title,r.updated_at,t.total,t.done,f.elapsed,f.started
+            SELECT r.id,r.title,r.updated_at,t.total,t.done,t.regular,t.regular_done,r.bonus_earned,
+                   (SELECT count(*) FROM completions WHERE map_id=r.id) AS credits,
+                   f.elapsed + (SELECT coalesce(sum(ms),0) FROM completions a
+                       WHERE a.map_id=r.id AND NOT EXISTS (SELECT FROM tasks t
+                           WHERE t.map_id=a.map_id AND t.id=a.task_id)) AS elapsed,f.started
             FROM roadmaps r
             CROSS JOIN LATERAL (
                 SELECT count(*) AS total,
+                       count(*) FILTER (WHERE NOT daily) AS regular,
+                       count(*) FILTER (WHERE NOT daily AND done) AS regular_done,
                        count(*) FILTER (WHERE done AND
                            (NOT daily OR completed_on IS NULL OR completed_on >= %s)) AS done
                 FROM tasks WHERE map_id=r.id
@@ -397,25 +462,14 @@ def profile(request: Request):
                        max(started_ms) FILTER (WHERE duration_ms IS NULL) AS started
                 FROM focus_sessions WHERE map_id=r.id
             ) f
-            WHERE r.owner_id=%s AND NOT r.demo
-            ORDER BY r.updated_at DESC,r.id""", (moscow_day(),uid)).fetchall()
+            WHERE r.owner_id=%s AND NOT r.demo AND NOT r.draft
+            ORDER BY r.updated_at DESC,r.id""", (today,uid)).fetchall()
         # Count one row per completed task or prior day, regardless of how
         # many intervals it contains. The current run may have no timer at all.
         skills = c.execute("""
-            WITH projects AS (
-                SELECT id FROM roadmaps WHERE owner_id=%s AND NOT demo
-            ), completions AS (
-                SELECT t.skill_id, sum(f.duration_ms) AS ms
-                FROM projects p JOIN tasks t ON t.map_id=p.id
-                LEFT JOIN focus_sessions f ON f.map_id=t.map_id AND f.task_id=t.id
-                                           AND f.archived_on IS NULL
-                WHERE t.done AND t.skill_id IS NOT NULL
-                GROUP BY t.map_id,t.id,t.skill_id
-                UNION ALL
-                SELECT f.archived_skill, sum(f.duration_ms)
-                FROM projects p JOIN focus_sessions f ON f.map_id=p.id
-                WHERE f.archived_on IS NOT NULL AND f.archived_skill IS NOT NULL
-                GROUP BY f.map_id,f.task_id,f.archived_on,f.archived_skill
+            WITH earned AS (
+                SELECT a.* FROM completions a JOIN roadmaps r ON a.map_id=r.id
+                WHERE r.owner_id=%s AND NOT r.demo AND NOT r.draft
             )
             SELECT s.id,s.name,s.kind,s.metric,
                    CASE WHEN s.metric='tasks' THEN (
@@ -424,11 +478,17 @@ def profile(request: Request):
                    ) ELSE count(c.skill_id) END AS completed,
                    CASE WHEN s.metric='hours' THEN coalesce(sum(c.ms),0)::bigint
                         ELSE 0 END AS elapsed
-            FROM skills s LEFT JOIN completions c ON c.skill_id=s.id AND s.metric='hours'
+            FROM skills s LEFT JOIN earned c ON c.skill_id=s.id AND s.metric='hours'
             WHERE s.user_id=%s GROUP BY s.id ORDER BY elapsed DESC,s.name""", (uid,uid)).fetchall()
-        quota = dict(used=len(used_slots(c, uid, moscow_day())), limit=TASK_LIMIT)
+        quota = dict(used=len(used_slots(c, uid, today)), limit=TASK_LIMIT)
+        activity = c.execute("""SELECT a.activity_on AS day,count(*) AS tasks
+            FROM completions a JOIN roadmaps r ON r.id=a.map_id
+            WHERE r.owner_id=%s AND NOT r.demo AND NOT r.draft
+            AND a.activity_on BETWEEN %s AND %s
+            GROUP BY a.activity_on ORDER BY a.activity_on""",
+            (uid,today-timedelta(days=364),today)).fetchall()
     return dict(user=user, stats=progress_summary(projects), projects=projects, skills=skills,
-                task_quota=quota)
+                task_quota=quota, activity=activity, today=today)
 
 
 @app.put("/api/profile")
@@ -444,7 +504,7 @@ def edit_profile(data: Profile, request: Request):
 def maps(request: Request):
     with db() as c:
         uid = owner(c,request)
-        rows = c.execute("""SELECT id,title,version,updated_at, last_map=id AS active
+        rows = c.execute("""SELECT id,title,version,draft,updated_at, last_map=id AS active
             FROM roadmaps LEFT JOIN settings ON user_id=owner_id
             WHERE owner_id=%s ORDER BY updated_at DESC""",(uid,)).fetchall()
         return rows
@@ -454,12 +514,14 @@ def maps(request: Request):
 def read_map(mid: UUID, request: Request, since: int = -1):
     with db() as c:
         uid = owner(c,request)
-        row = c.execute("""SELECT title,version,demo,blocks FROM roadmaps
+        today = moscow_day()
+        row = c.execute("""SELECT title,version,demo,draft,blocks FROM roadmaps
             WHERE id=%s AND owner_id=%s FOR SHARE""",(mid,uid)).fetchone()
         if not row:
             raise HTTPException(404)
         if since == row["version"]:
             return Response(status_code=204)
+        stop_locked_focus(c, uid, today)
         tasks = c.execute("""SELECT id,title,kind,x,y,done,description,skill_id,daily,completed_on,quick_focus FROM tasks
             WHERE map_id=%s ORDER BY position""",(mid,)).fetchall()
         by_id = {}
@@ -477,7 +539,6 @@ def read_map(mid: UUID, request: Request, since: int = -1):
             else:
                 task["elapsed"] += item["duration_ms"]
                 task["log"].append(dict(kind=item["kind"],at=item["started_ms"],ms=item["duration_ms"]))
-        today = moscow_day()
         for task in tasks:
             if task["daily"] and task["done"]:
                 task.update(Task(**task).for_day(today).model_dump())
@@ -490,7 +551,39 @@ def read_map(mid: UUID, request: Request, since: int = -1):
             if r["vertical"]:
                 edge.append("v")
             edges.append(edge)
-        return {"version":row["version"],"graph":dict(title=row["title"],demo=row["demo"],blocks=row["blocks"],nodes=tasks,edges=edges)}
+        return {"version":row["version"],"graph":dict(origin=mid,draft=row["draft"],title=row["title"],demo=row["demo"],blocks=row["blocks"],nodes=tasks,edges=edges)}
+
+
+def sync_progress(c, mid, today):
+    # Explicit reopening revokes the editable run. Retain deleted cards and
+    # previous days, including when an older editor omitted archived intervals.
+    c.execute("""DELETE FROM completions a USING tasks t
+        WHERE a.map_id=%s AND t.map_id=a.map_id AND t.id=a.task_id
+          AND a.run_day IN (DATE '0001-01-01',%s)
+          AND (NOT t.done OR a.run_day<>coalesce(t.completed_on,DATE '0001-01-01'))""",
+        (mid,today))
+    # Updating a title or skill must never move a one-off credit to today.
+    c.execute("""INSERT INTO completions(map_id,task_id,run_day,skill_id,ms,activity_on)
+        SELECT m.*,coalesce(nullif(m.run_day,DATE '0001-01-01'),%s)
+        FROM map_runs m WHERE m.map_id=%s
+        ON CONFLICT(map_id,task_id,run_day) DO UPDATE
+        SET skill_id=excluded.skill_id,ms=excluded.ms
+        WHERE completions.run_day IN (DATE '0001-01-01',%s)""", (today,mid,today))
+    c.execute("""UPDATE roadmaps SET bonus_earned=true WHERE id=%s AND NOT bonus_earned
+        AND EXISTS (SELECT FROM tasks WHERE map_id=%s AND NOT daily)
+        AND NOT EXISTS (SELECT FROM tasks WHERE map_id=%s AND NOT daily AND NOT done)""",
+        (mid, mid, mid))
+
+
+def switch_focus(c, uid, mid, started):
+    # The caller locks the owner, serializing concurrent starts across devices.
+    # Bump the other map's version so a stale tab cannot restart its timer.
+    return c.execute("""WITH paused AS (
+        UPDATE focus_sessions f SET duration_ms=greatest(0,%s::bigint-f.started_ms)
+        FROM roadmaps r WHERE f.map_id=r.id AND r.owner_id=%s AND r.id<>%s
+          AND f.duration_ms IS NULL RETURNING f.map_id
+        ) UPDATE roadmaps SET version=version+1,last_write=gen_random_uuid(),updated_at=now()
+          WHERE id IN (SELECT map_id FROM paused) RETURNING id,version""", (started,uid,mid)).fetchone()
 
 
 @app.put("/api/maps/{mid}")
@@ -499,13 +592,15 @@ def write_map(mid: UUID, change: Change, request: Request):
     with db() as c:
         uid = owner(c,request)
         c.execute("SELECT id FROM users WHERE id=%s FOR UPDATE",(uid,))
-        current = c.execute("SELECT version,last_write FROM roadmaps WHERE id=%s AND owner_id=%s FOR UPDATE",
+        current = c.execute("SELECT version,last_write,draft FROM roadmaps WHERE id=%s AND owner_id=%s FOR UPDATE",
                             (mid,uid)).fetchone()
         if current and current["last_write"]==change.write:
-            return {"version":current["version"]}
+            return {"version":current["version"],"draft":current["draft"]}
         if (current["version"] if current else 0)!=change.version:
             raise HTTPException(409,"Map changed")
         today = moscow_day()
+        stop_locked_focus(c, uid, today)
+        draft = current["draft"] if current else graph.draft or graph.origin not in (None, mid)
         assigned = {t.skill_id for t in graph.nodes if t.skill_id}
         assigned.update(item.archived_skill for t in graph.nodes for item in t.history if item.archived_skill)
         if assigned:
@@ -555,21 +650,29 @@ def write_map(mid: UUID, change: Change, request: Request):
                         for field in ("w", "minHeight"):
                             if field not in b.model_fields_set and field in prior:
                                 setattr(b, field, prior[field])
+        for task in graph.nodes:
+            task.for_day(today)
+            if draft and not current and task.started:
+                # A stale snapshot must never take focus from the live project.
+                task.started = None
+        if current or not draft:
+            check_dependencies(c, mid, graph, today)
+        if current:
             c.execute("""UPDATE roadmaps SET title=%s,version=version+1,updated_at=now(),
                 last_write=%s,demo=%s WHERE id=%s""",(graph.title,change.write,graph.demo,mid))
             c.execute("DELETE FROM vertical_connections WHERE map_id=%s",(mid,))
             c.execute("DELETE FROM group_connections WHERE map_id=%s",(mid,))
             c.execute("DELETE FROM tasks WHERE map_id=%s",(mid,))
         else:
-            c.execute("""INSERT INTO roadmaps(id,owner_id,title,last_write,demo)
-                VALUES(%s,%s,%s,%s,%s)""",(mid,uid,graph.title,change.write,graph.demo))
+            c.execute("""INSERT INTO roadmaps(id,owner_id,title,last_write,demo,draft)
+                VALUES(%s,%s,%s,%s,%s,%s)""",(mid,uid,graph.title,change.write,graph.demo,draft))
         # Older clients omit blocks. Preserve them on edits made from those tabs.
         if "blocks" in graph.model_fields_set:
             blocks = Jsonb([b.model_dump(exclude_unset=isinstance(b, Note)) for b in graph.blocks])
             c.execute("UPDATE roadmaps SET blocks=%s WHERE id=%s", (blocks,mid))
-        for task in graph.nodes:
-            task.for_day(today)
-        skipped = sync_skill_claims(c, uid, mid, graph, today)
+        started = next((t.started for t in graph.nodes if t.started), None)
+        switched = started and switch_focus(c, uid, mid, started)
+        skipped = not draft and sync_skill_claims(c, uid, mid, graph, today)
         with c.cursor() as cur:
             cur.executemany("""INSERT INTO tasks(map_id,id,position,title,kind,x,y,done,description,skill_id,
                                daily,completed_on,quick_focus) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
@@ -591,9 +694,16 @@ def write_map(mid: UUID, change: Change, request: Request):
                     sessions.append((mid,n.id,len(n.history)+len(n.log),"focus",n.started,None,None,None))
             cur.executemany("""INSERT INTO focus_sessions(map_id,task_id,position,kind,started_ms,duration_ms,
                                archived_on,archived_skill) VALUES(%s,%s,%s,%s,%s,%s,%s,%s)""",sessions)
+        if not draft and not graph.demo:
+            sync_progress(c, mid, today)
         c.execute("""INSERT INTO settings(user_id,last_map) VALUES(%s,%s)
             ON CONFLICT(user_id) DO UPDATE SET last_map=excluded.last_map""",(uid,mid))
     result = {"version":change.version+1}
+    if switched:
+        result["paused_other"] = True
+        result["pause"] = dict(**switched, at=started)
+    if draft:
+        result["draft"] = True
     if skipped:
         result["skill_limit_reached"] = True
     return result
