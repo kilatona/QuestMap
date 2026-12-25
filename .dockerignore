@@ -1,0 +1,6 @@
+*
+!requirements.txt
+!schema.sql
+!server.py
+!index.html
+!Dockerfile
